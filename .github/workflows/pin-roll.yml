@@ -150,8 +150,21 @@ jobs:
             target=contract.yml
           fi
           branch="chore/tebako-$TAG"
+          # The one-PR rule's other half (tamatebako/tebako#1209): "green
+          # means merge now". The roll used to stop at the open, and every
+          # factory piled up five green-but-unmerged rolls. Auto-merge is
+          # armed wherever the roll finds or opens the PR, so a green roll
+          # merges itself and a red one stays for a human. Best-effort by
+          # design: a refusal (auto-merge disabled on a repo, or the token
+          # lacking the write) is a loud warning — the roll itself is
+          # never failed by the arm.
+          arm_auto_merge() {
+            gh pr merge --repo "${{ matrix.repo }}" "$branch" --auto --rebase \
+              || echo "::warning::auto-merge could not be armed on ${{ matrix.repo }}:$branch — the roll waits for a human merge"
+          }
           if gh pr list --repo "${{ matrix.repo }}" --state open --head "$branch" --json number --jq length | grep -x 1 >/dev/null; then
-            echo "a $branch PR is already open on ${{ matrix.repo }} — nothing to do"
+            echo "a $branch PR is already open on ${{ matrix.repo }} — arming auto-merge"
+            arm_auto_merge
             exit 0
           fi
           git checkout -b "$branch"
@@ -177,3 +190,4 @@ jobs:
             echo '```'
           } > ../pr-body.md
           gh pr create --repo "${{ matrix.repo }}" --title "tools: pin tebako $TAG" --body-file ../pr-body.md --head "$branch"
+          arm_auto_merge
