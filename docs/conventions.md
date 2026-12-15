@@ -84,7 +84,12 @@ The rules (hello 2.12.2 is the reference implementation):
 A feedstock's `Tebakofile` carries its tebako pins: `tools.release` (the
 tools line), `tools.sha256.tfs.<platform>`, `tools.sha256.link-unit.<platform>`,
 and — for a runtime feedstock — `wrapper_tebako` plus
-`wrapper_sha256.<platform>` for every flavor arm.
+`wrapper_sha256.<platform>` (the shared, tag-publishing arm). A
+multi-flavor recipe's per-flavor override (`flavors.<f>.wrapper_tebako` /
+`flavors.<f>.wrapper_sha256.*`) stays on its own line: each flavor rides
+the tebako line that names its store entry, and a release tag publishes
+exactly the flavor whose wrapper line matches it (spec 13 §4a / spec 28
+§8).
 
 **Every one of those values is read from the release, never typed from
 memory.** `tools/reanchor.rb` is the one procedure:
@@ -107,9 +112,11 @@ $ ruby index/tools/reanchor.rb --tebakofile <feedstock>/Tebakofile --release v2.
 - After writing, the tool re-resolves the file and fails if any pin still
   drifts. The `verified 0 drift` line is the evidence a roll needs, and
   it belongs in the PR body.
-- A nested flavor arm carrying its own `wrapper_tebako` is rewritten like
-  any other arm. An arm that must stay on an older line is stated in the
-  PR — never left to chance.
+- On a multi-flavor recipe only the shared `runtime.wrapper_*` arm is
+  re-anchored; `flavors.<f>.wrapper_*` overrides keep their own lines
+  (a tools pin roll never moves two flavors onto one). Any other arm
+  that must stay on an older line is stated in the PR — never left to
+  chance.
 
 **Idempotence is the tool's own acceptance test.** Run it against the
 release a feedstock ALREADY pins: it must report `in sync` with zero

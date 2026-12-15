@@ -20,8 +20,15 @@
 #                                        row (the dispatcher the order/slice arms
 #                                        consume; absent on windows-ucrt-arm64,
 #                                        which the recipe declares)
-#   <arm>.wrapper_tebako              -> "<ver>" (every arm, nested flavors included)
-#   <arm>.wrapper_sha256.<platform>   -> SHA256SUMS' `tebako-runtime-launcher-<ver>-<platform>` row
+#   runtime.wrapper_tebako            -> "<ver>" (the tag-publishing arm; a
+#                                        multi-flavor recipe's
+#                                        flavors.<f>.wrapper_tebako override
+#                                        stays on its own line — the tag is
+#                                        per-flavor, tebako#1248)
+#   runtime.wrapper_sha256.<platform> -> SHA256SUMS' `tebako-runtime-launcher-<ver>-<platform>` row
+#                                        (with flavors.<f>.wrapper_sha256.*
+#                                        skipped on a multi-flavor recipe for
+#                                        the same reason)
 #
 # Contract mode (--contract) covers the OTHER pin shape — the runtime
 # factories' contract.yml (tebako-runtime-ruby, tebako-runtime-python),
@@ -225,8 +232,23 @@ def quoted(value)
 end
 
 def reanchor(text, version, sums, contract: false)
+  entries = scan(text)
+  flavor_names = entries.filter_map do |_index, path, _value, _line|
+    path[1] if path && path[0] == "flavors" && path.length >= 2
+  end.uniq
+  multi_flavor = flavor_names.length > 1
+  # A multi-flavor recipe rides one tebako line per flavor: the store
+  # entry name carries the line, and a release tag publishes exactly the
+  # flavor whose wrapper line matches it (spec 13 §4a / spec 28 §8). Only
+  # the shared runtime.wrapper_* arm is the tag-publishing one; moving a
+  # flavors.<f>.wrapper_* override on a tools roll puts two flavors on one
+  # line (truffleruby v2.8.103, tebako#1248).
+  per_flavor_wrapper = lambda do |path|
+    path[0] == "flavors" && path[2].to_s.start_with?("wrapper_")
+  end
+
   anchors = []
-  scan(text).each do |index, path, value, _line|
+  entries.each do |index, path, value, _line|
     next if path.nil?
 
     leaf = path.last
@@ -242,6 +264,8 @@ def reanchor(text, version, sums, contract: false)
       anchors << Anchor.new(index, path, :release, nil, current, "v#{version}")
       next
     end
+
+    next if multi_flavor && per_flavor_wrapper.call(path)
 
     if path == %w[tools release]
       anchors << Anchor.new(index, path, :release, nil, current, "v#{version}")
@@ -289,9 +313,12 @@ def reanchor(text, version, sums, contract: false)
   # that would have caught the commented family header: the write pass and the
   # verification pass both skipped those pins, so "verified 0 drift" was true
   # and worthless.
-  owned = ->(path) { path[0, 2] == %w[tools sha256] || path.include?("wrapper_sha256") }
+  owned = lambda do |path|
+    next false if multi_flavor && per_flavor_wrapper.call(path)
+    path[0, 2] == %w[tools sha256] || path.include?("wrapper_sha256")
+  end
   anchored = anchors.map(&:line_index)
-  scan(text).each do |index, path, _value, line|
+  entries.each do |index, path, _value, line|
     next if path.nil? || !owned.call(path)
     next unless line.match?(/\b[0-9a-f]{64}\b/)
     next if anchored.include?(index)
@@ -358,9 +385,10 @@ else
 end
 anchors = reanchor(text, version, sums, contract: contract_mode)
 require_contract_anchor!(anchors, target) if contract_mode
-# A nested arm may deliberately sit on an older line (truffleruby's jvm
-# arm is the live example): --keep <path-prefix> leaves it untouched, and
-# the report names what was kept so the PR says so out loud.
+# A nested arm may deliberately sit on an older line: --keep <path-prefix>
+# leaves it untouched, and the report names what was kept so the PR says
+# so out loud. (A multi-flavor recipe's flavors.<f>.wrapper_* overrides
+# are skipped automatically: only the tag-publishing runtime arm moves.)
 kept, anchors = anchors.partition do |anchor|
   options[:keep].any? { |prefix| anchor.path.join(".").start_with?(prefix) }
 end
