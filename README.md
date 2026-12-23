@@ -58,6 +58,16 @@ a human maintainer merges. The rules: `docs/community-feedstock.md`
 expectation, abuse reports, the `status: withdrawn` takedown mechanism
 and SLA, conduct).
 
+## Security and vulnerability handling
+
+Report vulnerabilities privately through the organization's
+[vulnerability-handling statement](https://github.com/tebako-packages/.github/blob/main/SECURITY.md).
+The operational process (SBOM scans against OSV, per-feedstock findings,
+advisories, and the fleet ignore policy) is documented in
+[tamatebako/tebako's vulnerability process](https://github.com/tamatebako/tebako/blob/main/docs/vulnerability-process.md);
+consumer-facing evidence is collected in the
+[CRA compliance guide](https://tebako.org/docs/guides/compliance/).
+
 ## Fleet jobs
 
 - **`pin-roll`** — daily: rolls every Tebakofile repo's tools pins to the
