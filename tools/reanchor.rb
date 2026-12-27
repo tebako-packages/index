@@ -10,14 +10,15 @@
 # What it anchors (every value is READ FROM THE RELEASE, never assumed):
 #
 #   tools.release                     -> "v<ver>"
-#   tools.sha256.tebako.<platform>    -> SHA256SUMS' `tebako-<ver>-<platform>`
-#                                        row (the CLI)
-#   tools.sha256.tfs.<platform>       -> SHA256SUMS' `tfs-<ver>-<platform>` row
-#   tools.sha256.link-unit.<platform> -> the `link-unit-<ver>-<platform>.tar.gz`
-#                                        asset, hashed from the asset itself
-#                                        (the monolith does not carry these)
-#   tools.sha256.tebako-shim.<platform> -> SHA256SUMS' `tebako-shim-<ver>-<platform>`
-#                                        row (the dispatcher the order/slice arms
+#   tools.sha256.tebako.<platform>    -> `<asset>.sha256` sidecar of
+#                                        `tebako-<ver>-<platform>` (the CLI)
+#   tools.sha256.tfs.<platform>       -> `<asset>.sha256` sidecar of
+#                                        `tfs-<ver>-<platform>`
+#   tools.sha256.link-unit.<platform> -> `<asset>.sha256` sidecar of
+#                                        `link-unit-<ver>-<platform>.tar.gz`
+#   tools.sha256.tebako-shim.<platform> -> `<asset>.sha256` sidecar of
+#                                        `tebako-shim-<ver>-<platform>`
+#                                        (the dispatcher the order/slice arms
 #                                        consume; absent on windows-ucrt-arm64,
 #                                        which the recipe declares)
 #   runtime.wrapper_tebako            -> "<ver>" (the tag-publishing arm; a
@@ -25,10 +26,17 @@
 #                                        flavors.<f>.wrapper_tebako override
 #                                        stays on its own line — the tag is
 #                                        per-flavor, tebako#1248)
-#   runtime.wrapper_sha256.<platform> -> SHA256SUMS' `tebako-runtime-launcher-<ver>-<platform>` row
+#   runtime.wrapper_sha256.<platform> -> `<asset>.sha256` sidecar of
+#                                        `tebako-runtime-launcher-<ver>-<platform>`
 #                                        (with flavors.<f>.wrapper_sha256.*
 #                                        skipped on a multi-flavor recipe for
 #                                        the same reason)
+#
+# The aggregate SHA256SUMS monolith is retired (tamatebako/tebako#1323) —
+# the release index IS the published asset set plus every asset's
+# write-once `<asset>.sha256` sidecar. Each digest is read from its own
+# sidecar, so a missing or malformed sidecar is a named failure, never a
+# guess.
 #
 # Contract mode (--contract) covers the OTHER pin shape — the runtime
 # factories' contract.yml (tebako-runtime-ruby, tebako-runtime-python),
@@ -55,11 +63,8 @@
 #
 # Ruby stdlib only; the factories run this from CI or a workstation.
 
-require "digest"
-require "fileutils"
 require "net/http"
 require "optparse"
-require "tmpdir"
 require "uri"
 
 REPO = "tamatebako/tebako"
@@ -135,16 +140,6 @@ def link_unit_served!(version)
   die "v#{version} serves no link-unit asset on any canonical platform — refusing to pin a unit-less release" unless served
 end
 
-# The release monolith: one `digest  name` line per asset it covers.
-def sha256sums(version)
-  body = fetch("#{BASE}/v#{version}/SHA256SUMS")
-  body.each_line.with_object({}) do |line, out|
-    digest, name = line.split(/\s+/, 2)
-    next if name.nil?
-    out[name.strip] = digest
-  end
-end
-
 def asset_name(kind, version, platform)
   exe = platform.start_with?("windows") && kind != :link_unit ? ".exe" : ""
   case kind
@@ -156,29 +151,23 @@ def asset_name(kind, version, platform)
   end
 end
 
-def asset_sha(sums, version, kind, platform)
+# The release's own trust anchor for an asset: its write-once
+# `<asset>.sha256` sidecar (`<digest>  <name>` — the tebako store's shape).
+# The sidecars replace the retired SHA256SUMS monolith (tebako#1323) and
+# are signed beside the asset; reading them costs one small fetch per
+# asset (memoized per run) and never downloads the ~110 MB payload.
+SIDECAR_DIGESTS = {}
+
+def asset_sha(_sums, version, kind, platform)
   name = asset_name(kind, version, platform)
-  if kind == :link_unit
-    # Not in the monolith: hash the asset the release serves. These run to
-    # ~110 MB and the verification pass re-resolves every anchor, so the
-    # digest is cached on disk by asset name (which carries the version):
-    # one download per asset per machine, not per pass.
-    return cached_asset_sha("#{BASE}/v#{version}/#{name}", name)
+  SIDECAR_DIGESTS[name] ||= begin
+    body = fetch("#{BASE}/v#{version}/#{name}.sha256")
+    digest = body.strip.split(/\s+/).first
+    unless digest&.match?(/\A[0-9a-f]{64}\z/)
+      die "the #{name}.sha256 sidecar is malformed: #{body.strip[0, 120].inspect}"
+    end
+    digest
   end
-  sums[name] || die("the release has no #{name} row in SHA256SUMS")
-end
-
-def cached_asset_sha(url, name)
-  dir = ENV.fetch("TEBAKO_REANCHOR_CACHE", File.join(Dir.tmpdir, "tebako-reanchor-cache"))
-  FileUtils.mkdir_p(dir)
-  path = File.join(dir, "#{name}.sha256")
-  return File.read(path).strip if File.file?(path)
-
-  digest = Digest::SHA256.hexdigest(fetch(url))
-  tmp = "#{path}.#{Process.pid}.tmp"
-  File.write(tmp, "#{digest}\n")
-  File.rename(tmp, path)
-  digest
 end
 
 # A trailing `# comment` is stripped only when it is outside quotes and
@@ -231,7 +220,7 @@ def quoted(value)
   value
 end
 
-def reanchor(text, version, sums, contract: false)
+def reanchor(text, version, contract: false)
   entries = scan(text)
   flavor_names = entries.filter_map do |_index, path, _value, _line|
     path[1] if path && path[0] == "flavors" && path.length >= 2
@@ -302,7 +291,7 @@ def reanchor(text, version, sums, contract: false)
   # written.
   anchors.each do |anchor|
     next unless anchor.new == :resolve
-    anchor.new = asset_sha(sums, version, anchor.kind, anchor.platform)
+    anchor.new = asset_sha(nil, version, anchor.kind, anchor.platform)
   end
 
   # Completeness guard. The tool owns two families — `tools.sha256.*` and
@@ -375,15 +364,10 @@ die "#{target} does not exist" unless File.file?(target)
 
 version = options[:release]
 text = File.read(target)
-# Contract mode anchors a scalar, not digests: no monolith fetch — but the
-# release must provably serve link-unit assets before the pin moves.
-if contract_mode
-  link_unit_served!(version)
-  sums = nil
-else
-  sums = sha256sums(version)
-end
-anchors = reanchor(text, version, sums, contract: contract_mode)
+# Contract mode anchors a scalar, not digests — but the release must
+# provably serve link-unit assets before the pin moves.
+link_unit_served!(version) if contract_mode
+anchors = reanchor(text, version, contract: contract_mode)
 require_contract_anchor!(anchors, target) if contract_mode
 # A nested arm may deliberately sit on an older line: --keep <path-prefix>
 # leaves it untouched, and the report names what was kept so the PR says
@@ -420,7 +404,7 @@ out = rewrite_scalars(out, anchors)
 File.write(target, out)
 
 # Verify what we wrote: re-resolve the written file and prove zero drift.
-verify = reanchor(File.read(target), version, sums, contract: contract_mode)
+verify = reanchor(File.read(target), version, contract: contract_mode)
 # The verification pass must apply the SAME --keep filter as the write, or
 # a deliberately-kept arm reads as drift the tool itself created.
 verify, = verify.partition do |anchor|
