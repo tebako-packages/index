@@ -2,7 +2,7 @@ name: pin-roll
 # The factory tools-pin roll, automated (tamatebako/tebako#991): a tebako
 # release publishes → every Tebakofile repo gets a bump PR with
 # tools.release + every tools.sha256.* digest re-anchored to the release's
-# own SHA256SUMS, byte-verified by tools/reanchor.rb (the maintained
+# own per-asset .sha256 sidecars, byte-verified by tools/reanchor.rb (the maintained
 # oracle — the roll is its --check, never a hand edit). The PR rides the
 # repo's normal CI and merges on green.
 #
@@ -52,9 +52,13 @@ jobs:
             v[0-9]*) ;;
             *) echo "::error::not a tebako release tag: '$tag'"; exit 1;;
           esac
-          # The release must actually serve SHA256SUMS — a draft or a
-          # mid-flight release is not a roll target.
-          gh release view "$tag" --repo tamatebako/tebako --json assets --jq '.assets[].name' | grep -x SHA256SUMS >/dev/null
+          # The release must actually serve the per-asset sidecars (the
+          # retired SHA256SUMS monolith is no longer published,
+          # tamatebako/tebako#1323) — a draft or a mid-flight release is
+          # not a roll target.
+          ver="${tag#v}"
+          assets="$(gh release view "$tag" --repo tamatebako/tebako --json assets --jq '.assets[].name')"
+          grep -Fx "tebako-${ver}-linux-gnu-x86_64.sha256" <<<"$assets" >/dev/null
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "rolling to $tag"
 
@@ -182,7 +186,7 @@ jobs:
             if [ "$SHAPE" = "contract" ]; then
               echo "contract.yml's \`link_unit_release\` re-anchored to $TAG (reanchor.rb --contract; the release was first probed to serve a link-unit asset — a unit-less pin would silently source-build there)."
             else
-              echo "Every tools.sha256.* digest re-anchored to the release's own SHA256SUMS (reanchor.rb --tebakofile)."
+              echo "Every tools.sha256.* digest re-anchored to the release's own per-asset .sha256 sidecars (reanchor.rb --tebakofile)."
             fi
             echo
             echo '```'
